@@ -1,0 +1,344 @@
+<script>
+// API base URL
+const API_BASE = 'http://localhost:5000/api';
+
+// Global state
+let currentTimetable = null;
+let teachers = [];
+let classes = [];
+let subjects = [];
+
+// Initialize application
+async function initializeApp() {
+    await loadInitialData();
+    initializeTimetable();
+    setupEventListeners();
+}
+
+// Load initial data from backend
+async function loadInitialData() {
+    try {
+        const [teachersRes, classesRes, subjectsRes] = await Promise.all([
+            fetch(`${API_BASE}/teachers`),
+            fetch(`${API_BASE}/classes`),
+            fetch(`${API_BASE}/subjects`)
+        ]);
+
+        teachers = await teachersRes.json();
+        classes = await classesRes.json();
+        subjects = await subjectsRes.json();
+
+        // Populate class dropdown
+        const classSelect = document.getElementById('classSelect');
+        classSelect.innerHTML = classes.map(cls => 
+            `<option value="${cls._id}">${cls.grade}${cls.section}</option>`
+        ).join('');
+
+        updateStats();
+    } catch (error) {
+        console.error('Error loading initial data:', error);
+        showNotification('Error loading data', 'error');
+    }
+}
+
+// Initialize timetable
+async function initializeTimetable() {
+    const selectedClassId = document.getElementById('classSelect').value;
+    
+    try {
+        const response = await fetch(`${API_BASE}/timetable/class/${selectedClassId}`);
+        if (response.ok) {
+            currentTimetable = await response.json();
+            renderTimetable();
+        } else {
+            // Create empty timetable if none exists
+            currentTimetable = {
+                class: selectedClassId,
+                week: 1,
+                schedule: createEmptySchedule(),
+                conflicts: []
+            };
+            renderTimetable();
+        }
+    } catch (error) {
+        console.error('Error loading timetable:', error);
+        showNotification('Error loading timetable', 'error');
+    }
+}
+
+// Create empty schedule structure
+function createEmptySchedule() {
+    const timeSlots = ["8:00-8:45", "8:45-9:30", "9:30-10:15", "10:15-10:30", 
+                      "10:30-11:15", "11:15-12:00", "12:00-12:45", "12:45-1:30"];
+    const days = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday"];
+    
+    let schedule = {};
+    days.forEach(day => {
+        schedule[day] = {};
+        timeSlots.forEach(slot => {
+            if (slot === "10:15-10:30") {
+                schedule[day][slot] = { isBreak: true };
+            } else {
+                schedule[day][slot] = null;
+            }
+        });
+    });
+    return schedule;
+}
+
+// Render timetable
+function renderTimetable() {
+    const tbody = document.querySelector('.timetable tbody');
+    tbody.innerHTML = '';
+
+    const timeSlots = ["8:00-8:45", "8:45-9:30", "9:30-10:15", "10:15-10:30", 
+                      "10:30-11:15", "11:15-12:00", "12:00-12:45", "12:45-1:30"];
+    const days = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday"];
+
+    timeSlots.forEach(timeSlot => {
+        const row = document.createElement('tr');
+        const timeCell = document.createElement('td');
+        timeCell.textContent = timeSlot;
+        row.appendChild(timeCell);
+
+        days.forEach(day => {
+            const cell = document.createElement('td');
+            const period = currentTimetable.schedule[day][timeSlot];
+
+            if (period && period.isBreak) {
+                const breakPeriod = document.createElement('div');
+                breakPeriod.className = 'period';
+                breakPeriod.textContent = 'Break';
+                breakPeriod.style.background = '#f39c12';
+                breakPeriod.style.color = 'white';
+                cell.appendChild(breakPeriod);
+            } else if (period && period.subject) {
+                const subject = subjects.find(s => s._id === period.subject);
+                const teacher = teachers.find(t => t._id === period.teacher);
+                
+                const periodDiv = document.createElement('div');
+                periodDiv.className = 'period occupied';
+                periodDiv.innerHTML = `
+                    <strong>${subject ? subject.name : 'Unknown'}</strong><br>
+                    ${teacher ? teacher.name : 'Unknown'}<br>
+                    ${period.classroom || 'TBA'}
+                `;
+                periodDiv.addEventListener('click', () => openPeriodModal(day, timeSlot, period));
+                cell.appendChild(periodDiv);
+            } else {
+                const emptyPeriod = document.createElement('div');
+                emptyPeriod.className = 'period';
+                emptyPeriod.textContent = 'Click to add period';
+                emptyPeriod.addEventListener('click', () => openPeriodModal(day, timeSlot, null));
+                cell.appendChild(emptyPeriod);
+            }
+            
+            row.appendChild(cell);
+        });
+        
+        tbody.appendChild(row);
+    });
+
+    updateConflictCount();
+}
+
+// Open period modal
+function openPeriodModal(day, timeSlot, existingPeriod) {
+    const modal = document.getElementById('periodModal');
+    const form = document.getElementById('periodForm');
+    const deleteBtn = document.getElementById('deletePeriodBtn');
+
+    // Populate subject dropdown
+    const subjectSelect = document.getElementById('subject');
+    subjectSelect.innerHTML = '<option value="">Select Subject</option>' +
+        subjects.map(subject => 
+            `<option value="${subject._id}">${subject.name}</option>`
+        ).join('');
+
+    // Populate teacher dropdown
+    const teacherSelect = document.getElementById('teacher');
+    teacherSelect.innerHTML = '<option value="">Select Teacher</option>' +
+        teachers.map(teacher => 
+            `<option value="${teacher._id}">${teacher.name}</option>`
+        ).join('');
+
+    if (existingPeriod) {
+        document.querySelector('.modal-header h2').textContent = 'Edit Period';
+        subjectSelect.value = existingPeriod.subject;
+        teacherSelect.value = existingPeriod.teacher;
+        document.getElementById('classroom').value = existingPeriod.classroom || '';
+        deleteBtn.style.display = 'inline-block';
+        
+        deleteBtn.onclick = async function() {
+            if (confirm('Are you sure you want to delete this period?')) {
+                currentTimetable.schedule[day][timeSlot] = null;
+                await saveTimetable();
+                modal.style.display = 'none';
+            }
+        };
+    } else {
+        document.querySelector('.modal-header h2').textContent = 'Add Period';
+        deleteBtn.style.display = 'none';
+    }
+
+    form.onsubmit = async function(e) {
+        e.preventDefault();
+        
+        const subject = subjectSelect.value;
+        const teacher = teacherSelect.value;
+        const classroom = document.getElementById('classroom').value;
+
+        if (!subject || !teacher) {
+            showNotification('Please select both subject and teacher', 'error');
+            return;
+        }
+
+        currentTimetable.schedule[day][timeSlot] = {
+            subject: subject,
+            teacher: teacher,
+            classroom: classroom,
+            isBreak: false
+        };
+
+        await saveTimetable();
+        modal.style.display = 'none';
+    };
+
+    modal.style.display = 'flex';
+}
+
+// Save timetable to backend
+async function saveTimetable() {
+    try {
+        const response = await fetch(`${API_BASE}/timetable/class/${currentTimetable.class}`, {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+                schedule: currentTimetable.schedule,
+                week: currentTimetable.week
+            })
+        });
+
+        if (response.ok) {
+            showNotification('Timetable saved successfully!', 'success');
+            renderTimetable();
+        } else {
+            throw new Error('Failed to save timetable');
+        }
+    } catch (error) {
+        console.error('Error saving timetable:', error);
+        showNotification('Error saving timetable', 'error');
+    }
+}
+
+// Generate timetable automatically
+async function generateTimetable() {
+    try {
+        const selectedClassId = document.getElementById('classSelect').value;
+        const response = await fetch(`${API_BASE}/timetable/generate/${selectedClassId}`, {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({ week: 1 })
+        });
+
+        if (response.ok) {
+            currentTimetable = await response.json();
+            showNotification('Timetable generated successfully!', 'success');
+            renderTimetable();
+        } else {
+            throw new Error('Failed to generate timetable');
+        }
+    } catch (error) {
+        console.error('Error generating timetable:', error);
+        showNotification('Error generating timetable', 'error');
+    }
+}
+
+// Update statistics
+function updateStats() {
+    document.querySelectorAll('.stat-card h3')[0].textContent = teachers.length;
+    document.querySelectorAll('.stat-card h3')[1].textContent = classes.length;
+    document.querySelectorAll('.stat-card h3')[2].textContent = subjects.length;
+}
+
+function updateConflictCount() {
+    const conflictCount = currentTimetable?.conflicts?.length || 0;
+    document.querySelectorAll('.stat-card h3')[3].textContent = conflictCount;
+}
+
+// Notification system
+function showNotification(message, type = 'info') {
+    // Create notification element
+    const notification = document.createElement('div');
+    notification.style.cssText = `
+        position: fixed;
+        top: 20px;
+        right: 20px;
+        padding: 15px 20px;
+        border-radius: 5px;
+        color: white;
+        z-index: 10000;
+        transition: all 0.3s;
+    `;
+    
+    const colors = {
+        success: '#2ecc71',
+        error: '#e74c3c',
+        warning: '#f39c12',
+        info: '#3498db'
+    };
+    
+    notification.style.background = colors[type] || colors.info;
+    notification.textContent = message;
+    
+    document.body.appendChild(notification);
+    
+    setTimeout(() => {
+        notification.remove();
+    }, 3000);
+}
+
+// Event listeners
+function setupEventListeners() {
+    document.getElementById('generateBtn').addEventListener('click', generateTimetable);
+    document.getElementById('addPeriodBtn').addEventListener('click', () => {
+        openPeriodModal('Monday', '8:00-8:45', null);
+    });
+    document.getElementById('exportBtn').addEventListener('click', exportTimetable);
+    document.getElementById('classSelect').addEventListener('change', initializeTimetable);
+    
+    // Modal close events
+    document.querySelector('.close-modal').addEventListener('click', () => {
+        document.getElementById('periodModal').style.display = 'none';
+    });
+    
+    window.addEventListener('click', (event) => {
+        if (event.target === document.getElementById('periodModal')) {
+            document.getElementById('periodModal').style.display = 'none';
+        }
+    });
+}
+
+// Export functionality
+function exportTimetable() {
+    // Simple export to JSON (you can enhance this to PDF/Excel)
+    const dataStr = JSON.stringify(currentTimetable, null, 2);
+    const dataUri = 'data:application/json;charset=utf-8,'+ encodeURIComponent(dataStr);
+    
+    const exportFileDefaultName = `timetable_${currentTimetable.class}_week${currentTimetable.week}.json`;
+    
+    const linkElement = document.createElement('a');
+    linkElement.setAttribute('href', dataUri);
+    linkElement.setAttribute('download', exportFileDefaultName);
+    linkElement.click();
+    
+    showNotification('Timetable exported successfully!', 'success');
+}
+
+// Initialize the application when DOM is loaded
+document.addEventListener('DOMContentLoaded', initializeApp);
+</script>

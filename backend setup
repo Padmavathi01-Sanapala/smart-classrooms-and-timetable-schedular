@@ -1,0 +1,18 @@
+# Create project directory
+mkdir smart-school-scheduler
+cd smart-school-scheduler
+
+# Initialize Node.js project
+npm init -y
+
+# Install dependencies
+npm install express mongoose cors dotenv bcryptjs jsonwebtoken
+
+# Create directory structure
+mkdir models routes public
+
+# Start MongoDB service (make sure MongoDB is installed)
+mongod
+
+# Start the backend server
+npm start
